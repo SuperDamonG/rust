@@ -1,4 +1,4 @@
-import { clock, draw, frameLoop, init, surface } from 'vgpu';
+import { clock, draw, frame, frameLoop, init, surface, type Frame } from 'vgpu';
 
 import shader from './terrain.wgsl';
 
@@ -19,22 +19,52 @@ export async function renderTerrain(canvas: HTMLCanvasElement): Promise<() => vo
 
     await terrain.compile(output);
 
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const time = clock(gpu);
-
-    frameLoop(gpu, (frame) => {
+    const render = (currentFrame: Frame, time: number, intro: number) => {
         terrain.set({
             params: {
                 resolution: output.size,
-                time: reducedMotion ? 0 : time.time,
-                intro: reducedMotion ? 1 : 1 - (1 - Math.min(1, time.time / INTRO_SECONDS)) ** 3,
+                time,
+                intro,
                 pixelRatio: output.dpr,
                 aspect: output.size[0] / output.size[1],
                 columns: COLUMNS,
                 rows: ROWS,
             },
         });
-        frame.pass(output, terrain);
+        currentFrame.pass(output, terrain);
+    };
+
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const renderStatic = () => frame(gpu, (currentFrame) => render(currentFrame, 0, 1));
+
+        // ResizeObserver delivers an initial notification as well as later size changes.
+        const observer = new ResizeObserver(renderStatic);
+        observer.observe(canvas);
+
+        const currentResolution = () => window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+        let resolution = currentResolution();
+        const onResolutionChange = () => {
+            resolution = currentResolution();
+            resolution.addEventListener('change', onResolutionChange, { once: true });
+            renderStatic();
+        };
+        resolution.addEventListener('change', onResolutionChange, { once: true });
+
+        const stop = () => {
+            observer.disconnect();
+            resolution.removeEventListener('change', onResolutionChange);
+        };
+        void gpu.lost.then(stop);
+
+        return () => {
+            stop();
+            gpu.dispose();
+        };
+    }
+
+    const time = clock(gpu);
+    frameLoop(gpu, (currentFrame) => {
+        render(currentFrame, time.time, 1 - (1 - Math.min(1, time.time / INTRO_SECONDS)) ** 3);
     });
 
     return () => gpu.dispose();
